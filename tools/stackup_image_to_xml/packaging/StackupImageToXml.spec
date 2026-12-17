@@ -13,12 +13,22 @@ datas = [
     ('../../../HFSS_Stackup_Builder/stackup_xml.py', 'builder'),
 ]
 binaries = []
-hiddenimports = []
+# stackup_xml.py travels as a plain file, so PyInstaller never walks its
+# imports: list them explicitly or the frozen app fails on xml.etree.
+hiddenimports = [
+    'xml',
+    'xml.etree',
+    'xml.etree.ElementTree',
+    'xml.sax',
+    'xml.sax.saxutils',
+    'xml.parsers',
+    'xml.parsers.expat',
+]
 
 
 a = Analysis(
     ['../stackup_image_to_xml.py'],
-    pathex=['..'],
+    pathex=['..', '../../../HFSS_Stackup_Builder'],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

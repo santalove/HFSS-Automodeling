@@ -30,7 +30,12 @@ from recognizer import (
     layers_from_rows, recognize_image, rows_from_table_text,
     total_thickness_um,
 )
-from tool_metadata import COPYRIGHT, DEVELOPER
+
+try:  # shared with the main tool when running from the repo
+    from tool_metadata import COPYRIGHT, DEVELOPER
+except ImportError:  # frozen bundle: keep the credits without the extra file
+    DEVELOPER = "Yetaikunle"
+    COPYRIGHT = "Copyright © 2026 Yetaikunle. All rights reserved."
 
 COLUMNS = ("层名", "类型", "厚度 (µm)", "材料", "Dk", "Df")
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
@@ -473,6 +478,22 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"已导出 {path}", 8000)
 
 
+def install_crash_log() -> None:
+    """Write any startup/runtime traceback to crash.log next to the program."""
+
+    def hook(exc_type, exc_value, exc_tb) -> None:
+        import traceback
+
+        text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        try:
+            (app_dir() / "crash.log").write_text(text, encoding="utf-8")
+        except OSError:
+            pass
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = hook
+
+
 def selftest() -> int:
     """Let a frozen build prove it can reach the XML writer (``--selftest``)."""
     sample = (
@@ -490,6 +511,7 @@ def selftest() -> int:
 
 
 def main() -> int:
+    install_crash_log()
     if "--selftest" in sys.argv:
         return selftest()
     application = QApplication(sys.argv)
