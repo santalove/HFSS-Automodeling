@@ -8,7 +8,7 @@ Copyright © 2026 Yetaikunle. All rights reserved.
 ## 主要能力
 
 - **叠层编辑**：Copper / PP / Core 层可增删、排序、改厚度与材料，内置八层模板，支持 JSON 导入导出。
-- **叠层 XML 互通 AEDT**：工具栏 `Export stackup XML` 把叠层表写成 HFSS 3D Layout 的 Layer Stackup XML（`<c:Control xmlns:c="http://www.ansys.com/control">` + `<Stackup>`），在 AEDT 里 `Layer Stackup → Import/Export` 直接读，改完的 XML 用 `Import stackup XML` 拉回工具覆盖叠层表。写法和 AEDT 自己导出的文件保持一致：默认 `LengthUnit="mil"`（也可 `um`/`mm`，`oz` 铜箔按 1 oz ≈ 34.8 µm 折算）、铜层材料只写 `Conductivity`、每个铜层配一个自己的 `<层名>_FILL` 填充材料（Dk=1、Df=0）、`FillMaterial` 只指向这种填充材料，两端补 0 厚 AIR 层、末尾 `Outline` 收尾。材料名按叠层表里的材料名生成（留空则按 AEDT 习惯用 `FR-4`、`FR-4_1` 依次编号），同名不同 Dk/Df 自动加后缀。
+- **叠层 XML 互通 AEDT**：工具栏 `Export stackup XML` 把叠层表写成 HFSS 3D Layout 的 Layer Stackup XML（`<c:Control xmlns:c="http://www.ansys.com/control">` + `<Stackup>`），在 AEDT 里 `Layer Stackup → Import/Export` 直接读，改完的 XML 用 `Import stackup XML` 拉回工具覆盖叠层表。写法和 AEDT 自己导出的文件保持一致：`LengthUnit="um"`（厚度数字与板厂叠层表一致，也可 `mil`/`mm`，`oz` 铜箔按 1 oz ≈ 34.8 µm 折算）、铜层材料只写 `Conductivity`、每个铜层配一个自己的 `<层名>_FILL` 填充材料（Dk=1、Df=0）、`FillMaterial` 只指向这种填充材料，两端补 0 厚 AIR 层、末尾 `Outline` 收尾。介质层的 Dk/Df 写在各自的 `<Material>` 里，导入 AEDT 后直接生效。材料名按叠层表里的材料名生成（留空则按 AEDT 习惯用 `FR-4`、`FR-4_1` 依次编号），同名不同 Dk/Df 自动加后缀。
 - **叠层差分线 / TDR**：两端差分线加波端口，统一 deembed，可选用求解后创建 `TDRZt(Diff1)` 阻抗曲线。
 - **GF（GSSG）**：按出线层自动选择模型——`L1` 生成表层 GF，其他内层生成 L1 GF Pad + VIA + 内层差分线，含参考铜避让与逐层捞空。
 - **差分过孔**：单级与多级两种，支持"多级激光叠孔—机械孔—多级激光叠孔—出线"结构，激光孔逐级建盘、机械孔只在起止层建盘。

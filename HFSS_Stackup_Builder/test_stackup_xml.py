@@ -171,8 +171,13 @@ class StackupXmlExportTests(unittest.TestCase):
         self.assertEqual(layers.get("LengthUnit"), "um")
         self.assertAlmostEqual(float(list(layers)[1].get("Thickness")), 43.18, places=3)
 
-    def test_default_unit_matches_aedt_mil_output(self) -> None:
+    def test_default_unit_is_um_like_the_stackup_table(self) -> None:
         layers = ET.fromstring(stackup_to_xml(simple_rows())).find("Stackup/Layers")
+        self.assertEqual(layers.get("LengthUnit"), "um")
+        self.assertAlmostEqual(float(list(layers)[1].get("Thickness")), 43.18, places=3)
+
+    def test_mil_unit_is_still_available(self) -> None:
+        layers = ET.fromstring(stackup_to_xml(simple_rows(), length_unit="mil")).find("Stackup/Layers")
         self.assertEqual(layers.get("LengthUnit"), "mil")
         self.assertAlmostEqual(float(list(layers)[1].get("Thickness")), 1.7, places=3)
 

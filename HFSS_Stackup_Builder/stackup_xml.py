@@ -89,19 +89,23 @@ def _fill_material(layer: Layer) -> str:
     """AEDT gives every conductor its own void-fill material (Dk 1).
 
     Reusing a real dielectric here is what AEDT itself never writes, and its
-    stackup importer trips over it, so each conductor gets ``<NAME>_FILL``.
+    stackup importer rejects it, so each conductor gets ``<NAME>_FILL``.
     """
     return f"{_material_name(layer.name, 'COPPER')}_FILL"
 
 
-def stackup_to_xml(layers: list[Layer], length_unit: str = "mil") -> str:
-    """Render the stackup rows as an AEDT ``<Control>/<Stackup>`` document."""
+def stackup_to_xml(layers: list[Layer], length_unit: str = "um") -> str:
+    """Render the stackup rows as an AEDT ``<Control>/<Stackup>`` document.
+
+    ``um`` keeps the thicknesses identical to the board-fab table; ``mil`` and
+    ``mm`` work too, AEDT accepts all three.
+    """
     rows = list(layers)
     if not rows:
         raise ValueError("The stackup has no layers to export.")
     if not any(layer.kind == "copper" for layer in rows):
         raise ValueError("The stackup needs at least one copper layer.")
-    unit = (length_unit or "mil").strip().lower()
+    unit = (length_unit or "um").strip().lower()
     if unit not in {"um", "mil", "mm"}:
         raise ValueError("length_unit must be 'um', 'mil' or 'mm'.")
     scale = {"um": 1000.0, "mil": 1 / 0.0254, "mm": 1.0}[unit]
