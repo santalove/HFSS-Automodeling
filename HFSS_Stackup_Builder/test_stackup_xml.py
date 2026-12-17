@@ -71,9 +71,9 @@ AEDT_SAMPLE = """<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
 def simple_rows() -> list[Layer]:
     return [
         Layer("L1", "copper", "1.7mil", copper_type="HVLP2"),
-        Layer("PP_L1", "pp", "3.3mil", 2.84, 0.0018),
+        Layer("PP_L1", "pp", "3.3mil", 2.84, 0.0018, "PP284"),
         Layer("L2", "copper", "1.23mil", copper_type="HVLP2", role="signal"),
-        Layer("CORE", "core", "8mil", 2.99, 0.0019),
+        Layer("CORE", "core", "8mil", 2.99, 0.0019, "CORE299"),
         Layer("L3", "copper", "1.4mil", copper_type="HVLP2"),
     ]
 
@@ -90,7 +90,7 @@ class StackupXmlExportTests(unittest.TestCase):
         self.assertEqual(stackup.get("schemaVersion"), "1.0")
 
     def test_layers_keep_order_names_types_and_thickness(self) -> None:
-        text = stackup_to_xml(simple_rows())
+        text = stackup_to_xml(simple_rows(), length_unit="um")
         layers = ET.fromstring(text).find("Stackup/Layers")
         self.assertEqual(layers.get("LengthUnit"), "um")
         entries = list(layers)
@@ -117,11 +117,38 @@ class StackupXmlExportTests(unittest.TestCase):
             materials["COPPER"].findtext("Conductivity/Double"), "59600000"
         )
         self.assertEqual(materials["AIR"].findtext("Permittivity/Double"), "1")
-        self.assertEqual(materials["DK2.84"].findtext("Permittivity/Double"), "2.84")
+        self.assertEqual(materials["PP284"].findtext("Permittivity/Double"), "2.84")
         self.assertEqual(
-            materials["DK2.84"].findtext("DielectricLossTangent/Double"), "0.0018"
+            materials["PP284"].findtext("DielectricLossTangent/Double"), "0.0018"
         )
-        self.assertEqual(materials["DK2.99"].findtext("Permittivity/Double"), "2.99")
+        self.assertEqual(materials["CORE299"].findtext("Permittivity/Double"), "2.99")
+
+    def test_copper_material_carries_conductivity_only(self) -> None:
+        """AEDT writes copper with conductivity alone and rejects extras."""
+        text = stackup_to_xml(simple_rows())
+        copper = [
+            m for m in ET.fromstring(text).find("Stackup/Materials")
+            if m.get("Name") == "COPPER"
+        ][0]
+        self.assertEqual([child.tag for child in copper], ["Conductivity"])
+
+    def test_every_conductor_gets_its_own_dk1_fill_material(self) -> None:
+        text = stackup_to_xml(simple_rows())
+        root = ET.fromstring(text)
+        materials = {m.get("Name"): m for m in root.find("Stackup/Materials")}
+        conductors = [
+            layer for layer in root.find("Stackup/Layers")
+            if layer.get("Type") == "conductor"
+        ]
+        self.assertEqual(
+            [c.get("FillMaterial") for c in conductors],
+            ["L1_FILL", "L2_FILL", "L3_FILL"],
+        )
+        for fill in ("L1_FILL", "L2_FILL", "L3_FILL"):
+            self.assertEqual(materials[fill].findtext("Permittivity/Double"), "1")
+            self.assertEqual(
+                materials[fill].findtext("DielectricLossTangent/Double"), "0"
+            )
 
     def test_repeated_dielectric_names_are_deduplicated(self) -> None:
         rows = [
@@ -138,11 +165,24 @@ class StackupXmlExportTests(unittest.TestCase):
         rebuilt = layers_from_xml(text)
         self.assertEqual([(x.dk) for x in rebuilt if x.kind != "copper"], [3.0, 3.6])
 
-    def test_mil_unit_is_supported(self) -> None:
-        text = stackup_to_xml(simple_rows(), length_unit="mil")
+    def test_um_unit_is_supported(self) -> None:
+        text = stackup_to_xml(simple_rows(), length_unit="um")
         layers = ET.fromstring(text).find("Stackup/Layers")
+        self.assertEqual(layers.get("LengthUnit"), "um")
+        self.assertAlmostEqual(float(list(layers)[1].get("Thickness")), 43.18, places=3)
+
+    def test_default_unit_matches_aedt_mil_output(self) -> None:
+        layers = ET.fromstring(stackup_to_xml(simple_rows())).find("Stackup/Layers")
         self.assertEqual(layers.get("LengthUnit"), "mil")
         self.assertAlmostEqual(float(list(layers)[1].get("Thickness")), 1.7, places=3)
+
+    def test_unnamed_dielectrics_fall_back_to_aedt_style_names(self) -> None:
+        rows = [Layer("L1", "copper", "1oz"), Layer("PP1", "pp", "3mil", 3.0, 0.004),
+                Layer("L2", "copper", "1oz"), Layer("PP2", "pp", "3mil", 3.6, 0.004),
+                Layer("L3", "copper", "1oz")]
+        names = [m.get("Name") for m in ET.fromstring(stackup_to_xml(rows)).find("Stackup/Materials")]
+        self.assertIn("FR-4", names)
+        self.assertIn("FR-4_1", names)
 
     def test_bad_input_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
@@ -196,6 +236,27 @@ class StackupXmlRoundTripTests(unittest.TestCase):
         self.assertAlmostEqual(layers[1].df, 0.035, places=6)
         self.assertEqual(layers[3].kind, "core")
         self.assertAlmostEqual(float(layers[3].thickness.replace("um", "")), 203.2, places=3)
+
+    def test_export_matches_the_shape_of_an_aedt_written_document(self) -> None:
+        """Attribute sets and material contents must mirror AEDT's own output."""
+        def shape(root: ET.Element) -> tuple[set[str], set[str], dict[str, list[str]]]:
+            layer_attrs = set()
+            for layer in root.find("Stackup/Layers"):
+                layer_attrs |= set(layer.attrib)
+            materials = {
+                m.get("Name"): [c.tag for c in m] for m in root.find("Stackup/Materials")
+            }
+            kinds = {tuple(sorted(children)) for children in materials.values()}
+            return layer_attrs, kinds, materials
+
+        aedt_root = ET.fromstring(AEDT_SAMPLE)
+        our_root = ET.fromstring(stackup_to_xml(layers_from_xml(AEDT_SAMPLE)))
+        self.assertEqual(shape(aedt_root)[0], shape(our_root)[0])
+        self.assertEqual(shape(aedt_root)[1], shape(our_root)[1])
+        # Every fill material AEDT named must still be declared by us.
+        self.assertTrue(
+            {"TOP_FILL", "L2_FILL", "BOTTOM_FILL"} <= set(shape(our_root)[2])
+        )
 
     def test_reimporting_an_exported_aedt_document_is_stable(self) -> None:
         once = stackup_to_xml(layers_from_xml(AEDT_SAMPLE))

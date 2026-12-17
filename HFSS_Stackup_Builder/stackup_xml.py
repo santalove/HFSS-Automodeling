@@ -57,6 +57,14 @@ def _layer_thickness_mm(layer: Layer) -> float:
     return float(value)
 
 
+def _material_name(text: str, fallback: str) -> str:
+    """Keep material names inside the plain ``[A-Za-z0-9_.-]`` AEDT accepts."""
+    cleaned = "".join(
+        ch if (ch.isalnum() or ch in "_.-") else "_" for ch in text.strip()
+    ).strip("_")
+    return cleaned or fallback
+
+
 def _dielectric_materials(layers: list[Layer]) -> dict[str, dict[str, float]]:
     """Give every distinct dielectric stack a unique, stable material name."""
     materials: dict[str, dict[str, float]] = {}
@@ -66,7 +74,7 @@ def _dielectric_materials(layers: list[Layer]) -> dict[str, dict[str, float]]:
             continue
         dk = DEFAULT_DK if layer.dk is None else float(layer.dk)
         df = DEFAULT_DF if layer.df is None else float(layer.df)
-        base = (layer.material_name or f"DK{_number(dk)}").strip() or f"DK{_number(dk)}"
+        base = _material_name(layer.material_name, "FR-4")
         name = base
         index = 1
         while name in used and used[name] != (round(dk, 6), round(df, 6)):
@@ -77,37 +85,29 @@ def _dielectric_materials(layers: list[Layer]) -> dict[str, dict[str, float]]:
     return materials
 
 
-def _fill_material(layers: list[Layer], index: int, materials: dict[str, dict[str, float]]) -> str:
-    """Use the dielectric just below a conductor (else above, else air)."""
-    for offset in (1, -1, 2, -2):
-        neighbor = index + offset
-        if 0 <= neighbor < len(layers) and layers[neighbor].kind != "copper":
-            dielectric = layers[neighbor]
-            dk = DEFAULT_DK if dielectric.dk is None else float(dielectric.dk)
-            df = DEFAULT_DF if dielectric.df is None else float(dielectric.df)
-            base = (dielectric.material_name or f"DK{_number(dk)}").strip()
-            for name, values in materials.items():
-                if name == base or (
-                    round(values["dk"], 6) == round(dk, 6)
-                    and round(values["df"], 6) == round(df, 6)
-                ):
-                    return name
-    return "AIR"
+def _fill_material(layer: Layer) -> str:
+    """AEDT gives every conductor its own void-fill material (Dk 1).
+
+    Reusing a real dielectric here is what AEDT itself never writes, and its
+    stackup importer trips over it, so each conductor gets ``<NAME>_FILL``.
+    """
+    return f"{_material_name(layer.name, 'COPPER')}_FILL"
 
 
-def stackup_to_xml(layers: list[Layer], length_unit: str = "um") -> str:
+def stackup_to_xml(layers: list[Layer], length_unit: str = "mil") -> str:
     """Render the stackup rows as an AEDT ``<Control>/<Stackup>`` document."""
     rows = list(layers)
     if not rows:
         raise ValueError("The stackup has no layers to export.")
     if not any(layer.kind == "copper" for layer in rows):
         raise ValueError("The stackup needs at least one copper layer.")
-    unit = (length_unit or "um").strip().lower()
+    unit = (length_unit or "mil").strip().lower()
     if unit not in {"um", "mil", "mm"}:
         raise ValueError("length_unit must be 'um', 'mil' or 'mm'.")
     scale = {"um": 1000.0, "mil": 1 / 0.0254, "mm": 1.0}[unit]
 
     materials = _dielectric_materials(rows)
+    fill_names: list[str] = []
     dielectric_index = 0
     conductor_index = 0
     layer_lines: list[str] = []
@@ -116,12 +116,14 @@ def stackup_to_xml(layers: list[Layer], length_unit: str = "um") -> str:
         f'      <Layer Color="{_DIELECTRIC_COLORS[0]}" Material="AIR" '
         f'Name="UNNAMED_000" Thickness="0" Type="dielectric"/>'
     )
-    for index, layer in enumerate(rows):
+    for layer in rows:
         thickness = _number(_layer_thickness_mm(layer) * scale)
         if layer.kind == "copper":
             color = _CONDUCTOR_COLORS[conductor_index % len(_CONDUCTOR_COLORS)]
             conductor_index += 1
-            fill = _fill_material(rows, index, materials)
+            fill = _fill_material(layer)
+            if fill not in fill_names:
+                fill_names.append(fill)
             layer_lines.append(
                 f'      <Layer Color="{color}" FillMaterial={quoteattr(fill)} '
                 f'Material="COPPER" Name={quoteattr(layer.name)} '
@@ -132,7 +134,7 @@ def stackup_to_xml(layers: list[Layer], length_unit: str = "um") -> str:
             dielectric_index += 1
             dk = DEFAULT_DK if layer.dk is None else float(layer.dk)
             df = DEFAULT_DF if layer.df is None else float(layer.df)
-            material = (layer.material_name or f"DK{_number(dk)}").strip()
+            material = _material_name(layer.material_name, "FR-4")
             for name, values in materials.items():
                 if round(values["dk"], 6) == round(dk, 6) and round(values["df"], 6) == round(df, 6):
                     material = name
@@ -149,12 +151,19 @@ def stackup_to_xml(layers: list[Layer], length_unit: str = "um") -> str:
 
     material_lines: list[str] = [
         _material_xml("AIR", permittivity=1.0, permeability=1.0, loss_tangent=0.0),
+    ]
+    # AEDT writes a Dk-1 fill material per conductor instead of reusing a dielectric.
+    for fill in fill_names:
+        material_lines.append(
+            _material_xml(fill, permittivity=1.0, permeability=1.0, loss_tangent=0.0)
+        )
+    # A conductor material carries conductivity only; extra children upset the importer.
+    material_lines.append(
         f'      <Material Name="COPPER">\n'
-        f"        <Permeability>\n          <Double>1</Double>\n        </Permeability>\n"
         f"        <Conductivity>\n          <Double>{_number(COPPER_CONDUCTIVITY, 3)}</Double>\n"
         f"        </Conductivity>\n"
-        f"      </Material>",
-    ]
+        f"      </Material>"
+    )
     for name, values in materials.items():
         material_lines.append(
             _material_xml(

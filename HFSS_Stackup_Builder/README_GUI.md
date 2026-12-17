@@ -17,7 +17,9 @@ python hfss_stackup_gui.py
 
 GUI 启动时加载八层叠层模板。用户可以编辑、增删和移动 Copper、PP、Core 层，也可通过 `Import JSON` 恢复叠层、GF 和 Differential VIA 配置。三个生成标签页共享当前叠层表格。
 
-工具栏的 `Export stackup XML` / `Import stackup XML` 负责和 AEDT 的 Layer Stackup 交换叠层：导出的是 HFSS 3D Layout 读得懂的 `<c:Control xmlns:c="http://www.ansys.com/control"><Stackup schemaVersion="1.0">` 文档，包含 `<Materials>`（介质给 Dk/Df，铜给电导率 5.96e7）与自上而下的 `<Layers>`；在 AEDT 的 Layer Stackup 里导入、改完再导出，用 `Import stackup XML` 拉回来只覆盖叠层表，其余页面的参数保持不变。导出厚度统一换算成 `um`（`mil`、`mm`、`oz` 都会折算，1 oz ≈ 34.8 µm），两端按 AEDT 惯例补 0 厚 AIR 层、末尾补 `Outline`，铜层 `FillMaterial` 指向相邻介质材料；回读时 0 厚 AIR 与 `Outline` 会被跳过，介质层名含 `core` 的记为 Core，其余记为 PP。同一材料名对应不同 Dk/Df 时会自动加 `_1`、`_2` 后缀，避免同名材料被覆盖。
+工具栏的 `Export stackup XML` / `Import stackup XML` 负责和 AEDT 的 Layer Stackup 交换叠层：导出的是 HFSS 3D Layout 读得懂的 `<c:Control xmlns:c="http://www.ansys.com/control"><Stackup schemaVersion="1.0">` 文档，包含 `<Materials>`（介质给 Dk/Df，铜只给电导率 5.96e7）与自上而下的 `<Layers>`；在 AEDT 的 Layer Stackup 里导入、改完再导出，用 `Import stackup XML` 拉回来只覆盖叠层表，其余页面的参数保持不变。
+
+写法刻意贴合 AEDT 自己导出的文件，因为细节不对会让 AEDT 导入器直接报错卡住：`LengthUnit` 默认 `mil`（也可 `um`、`mm`，`mil`/`mm`/`oz` 都会折算，1 oz ≈ 34.8 µm）；铜层材料只写 `<Conductivity>`，不加 `<Permeability>` 之类的额外子元素；每个铜层配一个自己的 `<层名>_FILL` 填充材料（Dk=1、Df=0），`FillMaterial` 只指向这种填充材料、不指向真实介质；两端按 AEDT 惯例补 0 厚 AIR 层、末尾补 `Outline`。回读时 0 厚 AIR 与 `Outline` 会被跳过，介质层名含 `core` 的记为 Core，其余记为 PP，`*_FILL` 不会当成介质材料。材料名从叠层表的材料名生成（留空按 AEDT 习惯用 `FR-4`、`FR-4_1`…），同名不同 Dk/Df 自动加 `_1`、`_2` 后缀。
 
 GF 标签页通过出线层自动选择模型：选择 `L1` 时生成表层 GF；选择其他有效内层时生成 L1 GF Pad + VIA + 内层差分线。内层 GF 与单级 Differential VIA 均可分别选择机械孔起始层和终止层，从而支持“多级激光叠孔—机械孔—多级激光叠孔—出线”以及机械孔直接到出线层的结构。激光孔在相邻铜层之间逐级建立，并在经过的每层铜上创建孔盘；机械跨度只在起止铜层创建孔盘。信号 VIA 铜柱始终保持为独立物体，只合并出线层的 Trace、Fanout 和 Landing Pad。每层独立的 `VIA_ANTIPAD_RADIUS_<层名>` 与 `VIA_ANTIPAD_X_<层名>` 会写入 AEDT 工程，但 GUI 仅显示全局默认值。旧 JSON 若不含机械终止层，仍默认将机械孔终止于出线层的上一铜层。
 
