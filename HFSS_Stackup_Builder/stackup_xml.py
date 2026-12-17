@@ -11,16 +11,11 @@ Developer: Yetaikunle
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
-
-try:  # pragma: no cover - import style depends on how the module is loaded
-    from hfss_stackup_builder import Layer
-    from differential_via_model import _literal_mm
-except ImportError:  # pragma: no cover
-    from .hfss_stackup_builder import Layer
-    from .differential_via_model import _literal_mm
 
 CONTROL_NAMESPACE = "http://www.ansys.com/control"
 SCHEMA_VERSION = "1.0"
@@ -35,13 +30,51 @@ _CONDUCTOR_COLORS = (
     "#fd777a", "#8db7ca", "#5c4300", "#c4ab1e", "#988fc0",
 )
 
+_LENGTH = re.compile(
+    r"\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(mm|mil|um|in)\s*", re.IGNORECASE
+)
+_LENGTH_FACTORS = {"mm": 1.0, "mil": 0.0254, "um": 0.001, "in": 25.4}
+
+
+@dataclass
+class _PlainLayer:
+    """Stand-in used when the builder package is not importable."""
+
+    name: str
+    kind: str = "copper"
+    thickness: str = "0um"
+    dk: float | None = None
+    df: float | None = None
+    material_name: str = ""
+    copper_type: str = ""
+    role: str = "ground"
+
+
+def _layer_class():
+    """Prefer the builder's ``Layer``; fall back so this module stays standalone."""
+    try:
+        from hfss_stackup_builder import Layer
+    except Exception:  # pyaedt missing, or the file is used on its own
+        return _PlainLayer
+    return Layer
+
+
+def length_mm(value: str, field_name: str = "length") -> float:
+    """Read one literal length (``mm``/``mil``/``um``/``in``) as millimetres."""
+    match = _LENGTH.fullmatch(str(value))
+    if not match:
+        raise ValueError(
+            f"{field_name} must be a literal length with unit mm, mil, um, or in."
+        )
+    return float(match.group(1)) * _LENGTH_FACTORS[match.group(2).lower()]
+
 
 def _number(value: float, digits: int = 6) -> str:
     text = f"{float(value):.{digits}f}".rstrip("0").rstrip(".")
     return "0" if text in {"", "-0"} else text
 
 
-def _layer_thickness_mm(layer: Layer) -> float:
+def _layer_thickness_mm(layer: _PlainLayer) -> float:
     """Resolve one layer thickness, raising a readable error on bad text."""
     text = str(layer.thickness).strip().lower()
     if text.endswith("oz"):  # copper foil weight, 1 oz ~ 34.8 um
@@ -49,12 +82,7 @@ def _layer_thickness_mm(layer: Layer) -> float:
             return float(text[:-2]) * 0.0348
         except ValueError:
             pass
-    value = _literal_mm(str(layer.thickness), f"{layer.name} thickness")
-    if value is None:
-        raise ValueError(
-            f"Layer {layer.name!r} thickness {layer.thickness!r} is not a length."
-        )
-    return float(value)
+    return length_mm(str(layer.thickness), f"{layer.name} thickness")
 
 
 def _material_name(text: str, fallback: str) -> str:
@@ -281,8 +309,9 @@ def layers_from_xml(text: str) -> list[Layer]:
                 f"Layer {name!r} has a non-numeric Thickness {thickness_text!r}."
             ) from error
         material = (element.get("Material") or "COPPER").strip()
+        layer_class = _layer_class()
         if layer_type == "conductor":
-            layers.append(Layer(
+            layers.append(layer_class(
                 name=name or f"L{len(layers) + 1}",
                 kind="copper",
                 thickness=f"{_number(thickness_mm * 1000)}um",
@@ -294,7 +323,7 @@ def layers_from_xml(text: str) -> list[Layer]:
             continue
         dk, df = properties.get(material, (None, None))
         kind = "core" if "core" in name.lower() else "pp"
-        layers.append(Layer(
+        layers.append(layer_class(
             name=name or f"D{len(layers) + 1}",
             kind=kind,
             thickness=f"{_number(thickness_mm * 1000)}um",

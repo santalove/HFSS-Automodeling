@@ -17,6 +17,10 @@ Copyright © 2026 Yetaikunle. All rights reserved.
 
 生成过程只建模型、边界、Setup 和 Sweep，**不会自动求解**，也不会覆盖已有工程。
 
+## 配套小工具：叠层表图片 → XML
+
+`tools\stackup_image_to_xml\` 是一个独立小程序，不是主程序的一部分：把板厂叠层表截图拖进去，识别成可编辑的层表，再导出本工具同款 XML。它复用主程序的 `stackup_xml.py`（同一份格式代码），但不导入 AEDT 相关模块，可以单独打包分发。支持三种输入：视觉模型识别图片、直接粘贴 Excel/PDF 表格文本（不联网）、导入已有 XML 反改。用法见该目录下的 `README.md`。
+
 ## 快速开始
 
 ### 方式一：直接用发布包
@@ -57,6 +61,7 @@ HFSS_Stackup_Builder/
   README_GUI.md                        叠层 / GF / 过孔的细节说明
   README_CAP_PCB.md                    CAP 页与 TDR 工作流的细节说明
 packaging/HFSS_Stackup_Builder.spec    PyInstaller 打包配置
+tools/stackup_image_to_xml/           叠层表截图 → AEDT 叠层 XML（独立小工具）
 ```
 
 生成结果默认写到程序同级目录的 `outputs\`，不会写进 `_internal`，所以发布包体积不会随使用增长。
