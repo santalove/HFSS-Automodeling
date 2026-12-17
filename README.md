@@ -8,6 +8,7 @@ Copyright © 2026 Yetaikunle. All rights reserved.
 ## 主要能力
 
 - **叠层编辑**：Copper / PP / Core 层可增删、排序、改厚度与材料，内置八层模板，支持 JSON 导入导出。
+- **叠层 XML 互通 AEDT**：工具栏 `Export stackup XML` 把叠层表写成 HFSS 3D Layout 的 Layer Stackup XML（`<c:Control xmlns:c="http://www.ansys.com/control">` + `<Stackup>`），在 AEDT 里 `Layer Stackup → Import/Export` 直接读，改完的 XML 用 `Import stackup XML` 拉回工具覆盖叠层表。厚度统一按 `um` 写（也支持 `mil`/`mm`），`oz` 铜箔按 1 oz ≈ 34.8 µm 折算；材料按 Dk/Df 生成独立 `<Material>`，铜层 `FillMaterial` 自动指到相邻介质，两端补 AEDT 惯例的 0 厚 AIR 层并以 `Outline` 收尾。
 - **叠层差分线 / TDR**：两端差分线加波端口，统一 deembed，可选用求解后创建 `TDRZt(Diff1)` 阻抗曲线。
 - **GF（GSSG）**：按出线层自动选择模型——`L1` 生成表层 GF，其他内层生成 L1 GF Pad + VIA + 内层差分线，含参考铜避让与逐层捞空。
 - **差分过孔**：单级与多级两种，支持"多级激光叠孔—机械孔—多级激光叠孔—出线"结构，激光孔逐级建盘、机械孔只在起止层建盘。
@@ -40,6 +41,7 @@ python hfss_stackup_gui.py
 HFSS_Stackup_Builder/
   hfss_stackup_gui.py                  GUI 入口（三个标签页）
   hfss_stackup_builder.py              叠层数据结构与基础建模、JSON 读写
+  stackup_xml.py                       AEDT 叠层 XML 导入 / 导出
   gf_gssg_model.py                     表层 GF（GSSG）
   gf_inner_model.py                    内层 GF：L1 GF Pad + VIA + 内层差分线
   differential_via_model.py            单级差分过孔

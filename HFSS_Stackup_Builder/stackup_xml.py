@@ -1,0 +1,301 @@
+"""AEDT layer-stackup XML import/export.
+
+HFSS 3D Layout reads and writes its stackup as an XML document whose root is
+``<c:Control xmlns:c="http://www.ansys.com/control">`` and whose payload is a
+single ``<Stackup schemaVersion="1.0">`` element holding one ``<Materials>``
+list and one ``<Layers>`` list.  Writing that document lets the stackup table
+travel into AEDT, be edited there, and come back.
+
+Developer: Yetaikunle
+"""
+
+from __future__ import annotations
+
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from xml.sax.saxutils import quoteattr
+
+try:  # pragma: no cover - import style depends on how the module is loaded
+    from hfss_stackup_builder import Layer
+    from differential_via_model import _literal_mm
+except ImportError:  # pragma: no cover
+    from .hfss_stackup_builder import Layer
+    from .differential_via_model import _literal_mm
+
+CONTROL_NAMESPACE = "http://www.ansys.com/control"
+SCHEMA_VERSION = "1.0"
+COPPER_CONDUCTIVITY = 5.96e7
+DEFAULT_DK = 4.2
+DEFAULT_DF = 0.02
+OUTLINE_COLOR = "#d198b1"
+
+_DIELECTRIC_COLORS = ("#1a291f", "#44614c", "#264a33", "#7f7f7f", "#553755")
+_CONDUCTOR_COLORS = (
+    "#553755", "#289889", "#868feb", "#efa15d", "#f67fc1",
+    "#fd777a", "#8db7ca", "#5c4300", "#c4ab1e", "#988fc0",
+)
+
+
+def _number(value: float, digits: int = 6) -> str:
+    text = f"{float(value):.{digits}f}".rstrip("0").rstrip(".")
+    return "0" if text in {"", "-0"} else text
+
+
+def _layer_thickness_mm(layer: Layer) -> float:
+    """Resolve one layer thickness, raising a readable error on bad text."""
+    text = str(layer.thickness).strip().lower()
+    if text.endswith("oz"):  # copper foil weight, 1 oz ~ 34.8 um
+        try:
+            return float(text[:-2]) * 0.0348
+        except ValueError:
+            pass
+    value = _literal_mm(str(layer.thickness), f"{layer.name} thickness")
+    if value is None:
+        raise ValueError(
+            f"Layer {layer.name!r} thickness {layer.thickness!r} is not a length."
+        )
+    return float(value)
+
+
+def _dielectric_materials(layers: list[Layer]) -> dict[str, dict[str, float]]:
+    """Give every distinct dielectric stack a unique, stable material name."""
+    materials: dict[str, dict[str, float]] = {}
+    used: dict[str, tuple[float, float]] = {}
+    for layer in layers:
+        if layer.kind == "copper":
+            continue
+        dk = DEFAULT_DK if layer.dk is None else float(layer.dk)
+        df = DEFAULT_DF if layer.df is None else float(layer.df)
+        base = (layer.material_name or f"DK{_number(dk)}").strip() or f"DK{_number(dk)}"
+        name = base
+        index = 1
+        while name in used and used[name] != (round(dk, 6), round(df, 6)):
+            name = f"{base}_{index}"
+            index += 1
+        used[name] = (round(dk, 6), round(df, 6))
+        materials[name] = {"dk": dk, "df": df}
+    return materials
+
+
+def _fill_material(layers: list[Layer], index: int, materials: dict[str, dict[str, float]]) -> str:
+    """Use the dielectric just below a conductor (else above, else air)."""
+    for offset in (1, -1, 2, -2):
+        neighbor = index + offset
+        if 0 <= neighbor < len(layers) and layers[neighbor].kind != "copper":
+            dielectric = layers[neighbor]
+            dk = DEFAULT_DK if dielectric.dk is None else float(dielectric.dk)
+            df = DEFAULT_DF if dielectric.df is None else float(dielectric.df)
+            base = (dielectric.material_name or f"DK{_number(dk)}").strip()
+            for name, values in materials.items():
+                if name == base or (
+                    round(values["dk"], 6) == round(dk, 6)
+                    and round(values["df"], 6) == round(df, 6)
+                ):
+                    return name
+    return "AIR"
+
+
+def stackup_to_xml(layers: list[Layer], length_unit: str = "um") -> str:
+    """Render the stackup rows as an AEDT ``<Control>/<Stackup>`` document."""
+    rows = list(layers)
+    if not rows:
+        raise ValueError("The stackup has no layers to export.")
+    if not any(layer.kind == "copper" for layer in rows):
+        raise ValueError("The stackup needs at least one copper layer.")
+    unit = (length_unit or "um").strip().lower()
+    if unit not in {"um", "mil", "mm"}:
+        raise ValueError("length_unit must be 'um', 'mil' or 'mm'.")
+    scale = {"um": 1000.0, "mil": 1 / 0.0254, "mm": 1.0}[unit]
+
+    materials = _dielectric_materials(rows)
+    dielectric_index = 0
+    conductor_index = 0
+    layer_lines: list[str] = []
+    # AEDT pads the stack with zero-thickness air on both sides.
+    layer_lines.append(
+        f'      <Layer Color="{_DIELECTRIC_COLORS[0]}" Material="AIR" '
+        f'Name="UNNAMED_000" Thickness="0" Type="dielectric"/>'
+    )
+    for index, layer in enumerate(rows):
+        thickness = _number(_layer_thickness_mm(layer) * scale)
+        if layer.kind == "copper":
+            color = _CONDUCTOR_COLORS[conductor_index % len(_CONDUCTOR_COLORS)]
+            conductor_index += 1
+            fill = _fill_material(rows, index, materials)
+            layer_lines.append(
+                f'      <Layer Color="{color}" FillMaterial={quoteattr(fill)} '
+                f'Material="COPPER" Name={quoteattr(layer.name)} '
+                f'Thickness="{thickness}" Type="conductor"/>'
+            )
+        else:
+            color = _DIELECTRIC_COLORS[dielectric_index % len(_DIELECTRIC_COLORS)]
+            dielectric_index += 1
+            dk = DEFAULT_DK if layer.dk is None else float(layer.dk)
+            df = DEFAULT_DF if layer.df is None else float(layer.df)
+            material = (layer.material_name or f"DK{_number(dk)}").strip()
+            for name, values in materials.items():
+                if round(values["dk"], 6) == round(dk, 6) and round(values["df"], 6) == round(df, 6):
+                    material = name
+                    break
+            layer_lines.append(
+                f'      <Layer Color="{color}" Material={quoteattr(material)} '
+                f'Name={quoteattr(layer.name)} Thickness="{thickness}" Type="dielectric"/>'
+            )
+    layer_lines.append(
+        f'      <Layer Color="{_DIELECTRIC_COLORS[0]}" Material="AIR" '
+        f'Name="UNNAMED_AIR_BOTTOM" Thickness="0" Type="dielectric"/>'
+    )
+    layer_lines.append(f'      <Layer Color="{OUTLINE_COLOR}" Name="Outline" Type="outline"/>')
+
+    material_lines: list[str] = [
+        _material_xml("AIR", permittivity=1.0, permeability=1.0, loss_tangent=0.0),
+        f'      <Material Name="COPPER">\n'
+        f"        <Permeability>\n          <Double>1</Double>\n        </Permeability>\n"
+        f"        <Conductivity>\n          <Double>{_number(COPPER_CONDUCTIVITY, 3)}</Double>\n"
+        f"        </Conductivity>\n"
+        f"      </Material>",
+    ]
+    for name, values in materials.items():
+        material_lines.append(
+            _material_xml(
+                name, permittivity=values["dk"], permeability=1.0,
+                loss_tangent=values["df"],
+            )
+        )
+
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="no" ?>\n'
+        f'<c:Control xmlns:c="{CONTROL_NAMESPACE}" schemaVersion="{SCHEMA_VERSION}">\n'
+        "\n"
+        f'  <Stackup schemaVersion="{SCHEMA_VERSION}">\n'
+        "    <Materials>\n"
+        + "\n".join(material_lines)
+        + "\n    </Materials>\n"
+        f'    <Layers LengthUnit="{unit}">\n'
+        + "\n".join(layer_lines)
+        + "\n    </Layers>\n"
+        "  </Stackup>\n"
+        "\n"
+        "</c:Control>\n"
+    )
+
+
+def _material_xml(
+    name: str, *, permittivity: float, permeability: float, loss_tangent: float
+) -> str:
+    return (
+        f"      <Material Name={quoteattr(name)}>\n"
+        f"        <Permittivity>\n          <Double>{_number(permittivity)}</Double>\n"
+        f"        </Permittivity>\n"
+        f"        <Permeability>\n          <Double>{_number(permeability)}</Double>\n"
+        f"        </Permeability>\n"
+        f"        <DielectricLossTangent>\n          <Double>{_number(loss_tangent)}</Double>\n"
+        f"        </DielectricLossTangent>\n"
+        f"      </Material>"
+    )
+
+
+def write_stackup_xml(path: str | Path, layers: list[Layer], length_unit: str = "um") -> Path:
+    target = Path(path)
+    target.write_text(stackup_to_xml(layers, length_unit), encoding="utf-8")
+    return target
+
+
+def _stackup_element(root: ET.Element) -> ET.Element:
+    for element in root.iter():
+        if element.tag.rsplit("}", 1)[-1] == "Stackup":
+            return element
+    raise ValueError("No <Stackup> element found; this is not an AEDT stackup XML.")
+
+
+def _material_values(materials: ET.Element | None) -> dict[str, tuple[float | None, float | None]]:
+    values: dict[str, tuple[float | None, float | None]] = {}
+    if materials is None:
+        return values
+    for material in materials:
+        if material.tag.rsplit("}", 1)[-1] != "Material":
+            continue
+
+        def text_of(tag: str) -> float | None:
+            for child in material:
+                if child.tag.rsplit("}", 1)[-1] != tag:
+                    continue
+                for grandchild in child:
+                    try:
+                        return float((grandchild.text or "").strip())
+                    except ValueError:
+                        return None
+            return None
+
+        values[material.get("Name", "")] = (
+            text_of("Permittivity"), text_of("DielectricLossTangent")
+        )
+    return values
+
+
+def layers_from_xml(text: str) -> list[Layer]:
+    """Read the conductor/dielectric rows back out of an AEDT stackup XML."""
+    root = ET.fromstring(text)
+    stackup = _stackup_element(root)
+    materials: ET.Element | None = None
+    layer_table: ET.Element | None = None
+    for child in stackup:
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "Materials":
+            materials = child
+        elif tag == "Layers":
+            layer_table = child
+    if layer_table is None:
+        raise ValueError("No <Layers> element found; this is not an AEDT stackup XML.")
+    unit = (layer_table.get("LengthUnit") or "um").strip().lower()
+    if unit not in {"um", "mil", "mm"}:
+        raise ValueError(f"Unsupported LengthUnit {unit!r} in the stackup XML.")
+    properties = _material_values(materials)
+
+    layers: list[Layer] = []
+    for element in layer_table:
+        if element.tag.rsplit("}", 1)[-1] != "Layer":
+            continue
+        layer_type = (element.get("Type") or "").strip().lower()
+        if layer_type == "outline":
+            continue
+        name = (element.get("Name") or "").strip()
+        thickness_text = (element.get("Thickness") or "0").strip()
+        try:
+            thickness_mm = float(thickness_text) * {"um": 1e-3, "mil": 0.0254, "mm": 1.0}[unit]
+        except ValueError as error:
+            raise ValueError(
+                f"Layer {name!r} has a non-numeric Thickness {thickness_text!r}."
+            ) from error
+        material = (element.get("Material") or "COPPER").strip()
+        if layer_type == "conductor":
+            layers.append(Layer(
+                name=name or f"L{len(layers) + 1}",
+                kind="copper",
+                thickness=f"{_number(thickness_mm * 1000)}um",
+                material_name=material,
+            ))
+            continue
+        if material.upper() == "AIR" and abs(thickness_mm) < 1e-9:
+            # Zero-thickness air padding AEDT always writes around the stack.
+            continue
+        dk, df = properties.get(material, (None, None))
+        kind = "core" if "core" in name.lower() else "pp"
+        layers.append(Layer(
+            name=name or f"D{len(layers) + 1}",
+            kind=kind,
+            thickness=f"{_number(thickness_mm * 1000)}um",
+            dk=dk,
+            df=df,
+            material_name=material,
+        ))
+    if len(layers) < 2:
+        raise ValueError("The stackup XML defines fewer than two layers.")
+    names = [layer.name for layer in layers]
+    if len(set(names)) != len(names):
+        raise ValueError("The stackup XML uses duplicate layer names.")
+    return layers
+
+
+def read_stackup_xml(path: str | Path) -> list[Layer]:
+    return layers_from_xml(Path(path).read_text(encoding="utf-8-sig"))

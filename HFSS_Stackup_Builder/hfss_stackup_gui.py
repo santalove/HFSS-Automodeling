@@ -42,6 +42,7 @@ from differential_multistage_via_model import (
 from cap_pad_model import CapPadConfig, CapViaConfig, build_cap_pad_project, _validate as validate_cap_pad
 from capacitor_s2p_fit import fit_series_rlc
 from differential_via_model import _literal_mm
+from stackup_xml import read_stackup_xml, stackup_to_xml
 from tool_metadata import COPYRIGHT, DEVELOPER
 
 
@@ -85,6 +86,11 @@ ZH_CN_TRANSLATIONS = {
     "Load example": "加载示例",
     "Import JSON": "导入 JSON",
     "Export JSON": "导出 JSON",
+    "Export stackup XML": "导出叠层 XML",
+    "Import stackup XML": "导入叠层 XML",
+    "AEDT stackup XML (*.xml)": "AEDT 叠层 XML (*.xml)",
+    "Export AEDT stackup XML": "导出 AEDT 叠层 XML",
+    "Import AEDT stackup XML": "导入 AEDT 叠层 XML",
     "About": "关于",
     "Language": "语言",
     "Stackup differential": "叠层差分线",
@@ -663,7 +669,9 @@ class MainWindow(QMainWindow):
         toolbar = QToolBar("File")
         self.addToolBar(toolbar)
         for text, slot in (("New", self.new_config), ("Load example", self.load_example),
-                           ("Import JSON", self.import_json), ("Export JSON", self.export_json)):
+                           ("Import JSON", self.import_json), ("Export JSON", self.export_json),
+                           ("Import stackup XML", self.import_stackup_xml),
+                           ("Export stackup XML", self.export_stackup_xml)):
             action = QAction(text, self)
             action.triggered.connect(slot)
             toolbar.addAction(action)
@@ -1469,14 +1477,7 @@ class MainWindow(QMainWindow):
         if cap_pad is not None:
             self.cap_pad_config = cap_pad
         self.layer_table.setRowCount(0)
-        for layer in config.layers:
-            row = self.layer_table.rowCount(); self.layer_table.insertRow(row)
-            self.layer_table.setItem(row, 0, QTableWidgetItem(layer.name))
-            self.layer_table.setCellWidget(row, 1, self._combo(["copper", "pp", "core"], layer.kind))
-            self.layer_table.setCellWidget(row, 2, self._combo(["ground", "signal"], layer.role))
-            for col, value in ((3, layer.thickness), (4, "" if layer.dk is None else str(layer.dk)),
-                               (5, "" if layer.df is None else str(layer.df)), (6, layer.material_name), (7, layer.copper_type)):
-                self.layer_table.setItem(row, col, QTableWidgetItem(value))
+        self._populate_layer_table(config.layers)
         self.w_line.setText(config.w_line); self.s_line.setText(config.s_line); self.g_line.setText(config.g_line)
         self.diff_z.setText(str(config.differential_impedance))
         self.common_z.setText(str(config.common_impedance))
@@ -1511,6 +1512,18 @@ class MainWindow(QMainWindow):
         self._loading = False
         self._update_via_mode_visibility()
         self.refresh_views()
+
+    def _populate_layer_table(self, layers: list[Layer]) -> None:
+        self.layer_table.blockSignals(True)
+        for layer in layers:
+            row = self.layer_table.rowCount(); self.layer_table.insertRow(row)
+            self.layer_table.setItem(row, 0, QTableWidgetItem(layer.name))
+            self.layer_table.setCellWidget(row, 1, self._combo(["copper", "pp", "core"], layer.kind))
+            self.layer_table.setCellWidget(row, 2, self._combo(["ground", "signal"], layer.role))
+            for col, value in ((3, layer.thickness), (4, "" if layer.dk is None else str(layer.dk)),
+                               (5, "" if layer.df is None else str(layer.df)), (6, layer.material_name), (7, layer.copper_type)):
+                self.layer_table.setItem(row, col, QTableWidgetItem(value))
+        self.layer_table.blockSignals(False)
 
     def _load_cap_pad_fields(self, config: CapPadConfig) -> None:
         self.cap_antipad_table.setRowCount(0)
@@ -2836,6 +2849,44 @@ class MainWindow(QMainWindow):
         except Exception as error:
             QMessageBox.critical(
                 self, self._ui_text("Export failed"),
+                self._localized_message(str(error)),
+            )
+
+    def export_stackup_xml(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, self._ui_text("Export AEDT stackup XML"),
+            "aedt_stackup.xml", self._ui_text("AEDT stackup XML (*.xml)"),
+        )
+        if not path: return
+        try:
+            text = stackup_to_xml(self.config_from_ui().layers)
+            Path(path).write_text(text, encoding="utf-8")
+            self.append_log(f"Exported AEDT stackup XML: {path}")
+        except Exception as error:
+            QMessageBox.critical(
+                self, self._ui_text("Export failed"),
+                self._localized_message(str(error)),
+            )
+
+    def import_stackup_xml(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, self._ui_text("Import AEDT stackup XML"), "",
+            self._ui_text("AEDT stackup XML (*.xml)"),
+        )
+        if not path: return
+        try:
+            layers = read_stackup_xml(path)
+            self._loading = True
+            self.config.layers = layers
+            self.layer_table.setRowCount(0)
+            self._populate_layer_table(layers)
+            self._loading = False
+            self.refresh_views()
+            self.append_log(f"Imported AEDT stackup XML: {path}")
+        except Exception as error:
+            self._loading = False
+            QMessageBox.critical(
+                self, self._ui_text("Import failed"),
                 self._localized_message(str(error)),
             )
 
